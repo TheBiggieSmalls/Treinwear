@@ -26,6 +26,14 @@ public class Main extends Activity {
     int screen, request;   // 0 start, 1 overige, 2 resultaten, 3 details, 4 trein
     LinearLayout results;
     JSONObject current;
+    TextView updated;
+    String lastError = "";
+    long nextCall;
+    long listTime;   // van wanneer de treinopties zijn
+    long savedAt;   // 0 = vers antwoord, anders tijdstip van de bewaarde kopie
+    final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool();
+    final Map<String, String> ids = new HashMap<>(), aliases = new HashMap<>();
+    final Map<String, Double> busy = new HashMap<>();
     boolean dragging;
     float downX, downY;
     final Runnable refresh = new Runnable() { public void run() { load(); handler.postDelayed(this, 60000); } };
@@ -39,7 +47,8 @@ public class Main extends Activity {
         from = prefs.getString("from", "");
         to = prefs.getString("to", "");
         try { parseStations(new JSONObject(prefs.getString("stations", "{}"))); } catch (JSONException ignored) {}
-        fetch("stations/?", -1, o -> { prefs.edit().putString("stations", o.toString()).apply(); parseStations(o); });
+        fetch("stations/?", -1, o -> { prefs.edit().putString("stations", o.toString()).apply(); parseStations(o); }, () -> { if (stations.isEmpty()) error(); });
+        loadInfo();
         home();
     }
     @Override protected void onPause() { super.onPause(); handler.removeCallbacks(refresh); }
@@ -274,6 +283,46 @@ public class Main extends Activity {
         chip(l, "Verwijderen", WHITE, RED, () -> { favs.remove(n); saveFavorites(favs); home(); });
     }
 
+    // ---------- station kiezen ----------
+    static String norm(String s) {
+        return java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replaceAll("\\p{M}", "")
+            .toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", " ").trim();
+    }
+    /** Drukte per station (aantal treinen) uit de open stationslijst van iRail, eenmalig opgehaald. */
+    void loadInfo() {
+        parseInfo(prefs.getString("info", ""));
+        if (!busy.isEmpty()) return;
+        pool.execute(() -> {
+            try {
+                String csv = download("https://raw.githubusercontent.com/iRail/stations/master/stations.csv");
+                runOnUiThread(() -> { prefs.edit().putString("info", csv).apply(); parseInfo(csv); });
+            } catch (IOException ignored) {}
+        });
+    }
+    void parseInfo(String csv) {
+        for (String line : csv.split("\n")) {
+            String[] c = line.trim().split(",", -1);
+            if (c.length < 12 || !c[0].startsWith("http")) continue;
+            try {
+                String id = c[0].substring(c[0].lastIndexOf('/') + 1);
+                double n = c[11].isEmpty() ? 0 : Double.parseDouble(c[11]);
+                // Vlaanderen en Brussel eerst (ruwe grens op breedtegraad)
+                if (c[8].equals("be") && Double.parseDouble(c[10]) >= 50.76) n *= 3;
+                busy.put(id, n);
+                aliases.put(id, c[1] + " " + c[2] + " " + c[3] + " " + c[5]);
+            } catch (NumberFormatException ignored) {}
+        }
+    }
+    double busyness(String name) {
+        Double d = busy.get(ids.get(name));
+        return d == null ? 0 : d;
+    }
+    List<String> recent() {
+        List<String> l = new ArrayList<>(Arrays.asList(prefs.getString("recent", "").split("\n")));
+        l.remove("");
+        return l;
+    }
+
     void pick(Choice choice) {
         screen = 1;
         request++;
@@ -285,30 +334,47 @@ public class Main extends Activity {
         input.setTextColor(INK);
         input.setHintTextColor(GREY);
         input.setSingleLine();
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         l.addView(input);
         ScrollView scroll = new ScrollView(this);
         LinearLayout list = column(null, WHITE, 0);
         scroll.addView(list);
         l.addView(scroll);
         setContentView(l);
+
+        List<String> favs = new ArrayList<>(), recent = recent();
+        for (String f : favorites()) favs.add(f.split("\\|", 2)[1]);
         List<String> all = new ArrayList<>(stations);
-        Collections.sort(all, (a, b) -> {
-            int d = prefs.getInt("u_" + b, 0) - prefs.getInt("u_" + a, 0);
-            return d != 0 ? d : a.compareTo(b);
-        });
+        Collections.sort(all, (a, b) -> Double.compare(busyness(b), busyness(a)));
+        List<String> found = new ArrayList<>();
+        Choice chosen = name -> {
+            List<String> r = recent();
+            r.remove(name);
+            r.add(0, name);
+            prefs.edit().putString("recent", TextUtils.join("\n", r.subList(0, Math.min(6, r.size())))).apply();
+            choice.chosen(name);
+        };
         Runnable filter = () -> {
             list.removeAllViews();
-            String q = input.getText().toString().toLowerCase();
-            for (String s : all) {
-                if (!s.toLowerCase().contains(q)) continue;
-                TextView t = text(list, s, 15, INK);
-                t.setPadding(dp(4), dp(10), dp(4), dp(10));
-                t.setOnClickListener(v -> {
-                    prefs.edit().putInt("u_" + s, prefs.getInt("u_" + s, 0) + 1).apply();
-                    choice.chosen(s);
-                });
-                if (list.getChildCount() >= 30) break;
+            found.clear();
+            String q = norm(input.getText().toString());
+            if (q.isEmpty()) {
+                section(list, "Favorieten", favs, found, chosen);
+                section(list, "Recent", recent, found, chosen);
+                section(list, "Drukke stations", all.subList(0, Math.min(15, all.size())), found, chosen);
+                return;
             }
+            List<String> first = new ArrayList<>(), starts = new ArrayList<>(), rest = new ArrayList<>();
+            for (String name : all) {
+                String hay = " " + norm(name + " " + aliases.get(ids.get(name)));
+                if (!hay.contains(q)) continue;
+                if (!hay.contains(" " + q)) rest.add(name);
+                else if (favs.contains(name) || recent.contains(name)) first.add(name);
+                else starts.add(name);
+            }
+            first.addAll(starts);
+            first.addAll(rest);
+            section(list, "", first.subList(0, Math.min(25, first.size())), found, chosen);
         };
         filter.run();
         input.addTextChangedListener(new TextWatcher() {
@@ -316,6 +382,24 @@ public class Main extends Activity {
             public void onTextChanged(CharSequence s, int a, int b, int c) { filter.run(); }
             public void afterTextChanged(Editable e) {}
         });
+        input.setOnEditorActionListener((v, action, event) -> {
+            if (!found.isEmpty() && !norm(input.getText().toString()).isEmpty()) chosen.chosen(found.get(0));
+            return true;
+        });
+    }
+    void section(LinearLayout list, String title, List<String> names, List<String> found, Choice chosen) {
+        boolean head = false;
+        for (String name : names) {
+            if (found.contains(name)) continue;
+            if (!head && !title.isEmpty()) {
+                text(list, title, 11, BLUE).setPadding(0, dp(10), 0, dp(2));
+                head = true;
+            }
+            found.add(name);
+            TextView t = text(list, name, 15, INK);
+            t.setPadding(dp(4), dp(10), dp(4), dp(10));
+            t.setOnClickListener(v -> chosen.chosen(name));
+        }
     }
 
     void timeScreen() {
@@ -343,26 +427,43 @@ public class Main extends Activity {
         routeCard(header(l, "Wat zoek je?"), this::search);
         results = column(l, BG, 0);
         text(results, "Laden…", 14, INK).setGravity(Gravity.CENTER);
+        updated = null;
+        File f = saved(query());
+        if (f.exists() && System.currentTimeMillis() - f.lastModified() < 30 * 60000) {
+            savedAt = f.lastModified();
+            try { showList(new JSONObject(read(f))); } catch (IOException | JSONException ignored) {}
+        }
         handler.post(refresh);
     }
 
-    void load() {
+    String query() {
         String q = "connections/?from=" + encode(from) + "&to=" + encode(to) + "&timesel=" + (arriveBy ? "arrival" : "departure");
         if (when != null) q += "&date=" + format("ddMMyy", when.getTime()) + "&time=" + format("HHmm", when.getTime());
-        fetch(q, request, o -> {
+        return q;
+    }
+
+    void load() {
+        fetch(query(), request, this::showList, () -> {
+            if (updated != null) updated.setText("Mislukt, tik opnieuw (" + lastError + ")");
+            else failed(results, this::search);
+        });
+    }
+
+    void showList(JSONObject o) throws JSONException {
             JSONArray list = o.getJSONArray("connection");
+            listTime = savedAt == 0 ? System.currentTimeMillis() : savedAt;
             results.removeAllViews();
-            TextView up = text(results, "Bijgewerkt om " + format("HH:mm", new Date()) + "  ↻", 12, INK);
-            up.setBackgroundColor(PALE);
-            pad(up, 8, 8);
-            up.setOnClickListener(v -> load());
+            updated = chip(results, (savedAt == 0 ? "↻ Bijgewerkt om " + format("HH:mm", new Date())
+                : "⚠ Oude info van " + format("HH:mm", new Date(savedAt)) + " ↻"), PALE, INK, () -> {
+                updated.setText("Vernieuwen…");
+                load();
+            });
             if (list.length() == 0) return;
             long first = list.getJSONObject(0).getJSONObject("departure").getLong("time");
             long last = list.getJSONObject(list.length() - 1).getJSONObject("departure").getLong("time");
             chip(results, "︿ Vroeger", BG, BLUE, () -> shift(first - 3600));
             for (int i = 0; i < list.length(); i++) card(list.getJSONObject(i));
             chip(results, "﹀ Later", BG, BLUE, () -> shift(last + 60));
-        });
     }
     void shift(long seconds) {
         when = Calendar.getInstance();
@@ -450,6 +551,7 @@ public class Main extends Activity {
         header(l, "‹ Reisdetails").setOnClickListener(v -> search());
         LinearLayout body = column(l, WHITE, 0);
         body.setPadding(side() / 2, dp(12), side() / 2, dp(16));
+        text(body, "Info van " + format("HH:mm", new Date(listTime)), 11, GREY).setPadding(0, 0, 0, dp(8));
         try {
             JSONObject vias = c.optJSONObject("vias"), dep = c.getJSONObject("departure"), end = c.getJSONObject("arrival");
             JSONArray v = vias == null ? new JSONArray() : vias.getJSONArray("via");
@@ -500,12 +602,13 @@ public class Main extends Activity {
                 toggle.setText("Tussenstops ﹀");
                 return;
             }
-            node(stops, "", false, 1, 0, 1);
+            text(node(stops, "", false, 1, 0, 1), "Laden…", 11, GREY);
             toggle.setText("Tussenstops ︿");
             fetch(vehicle(id, time), request, o -> {
                 if (stops.getChildCount() == 0) return;
                 JSONArray s = o.getJSONObject("stops").getJSONArray("stop");
                 stops.removeAllViews();
+                oldWarning(stops);
                 boolean inside = false;
                 int count = 0;
                 for (int i = 0; i < s.length(); i++) {
@@ -521,7 +624,7 @@ public class Main extends Activity {
                 }
                 if (count == 0) node(stops, "", false, 1, 0, 1);
                 toggle.setText("Tussenstops (" + count + ") ︿");
-            });
+            }, () -> { if (stops.getChildCount() > 0) failed(stops, () -> { stops.removeAllViews(); toggle.performClick(); }); });
         });
         LinearLayout to = node(body, timed(a.getLong("time"), delay(a)), !delay(a).isEmpty(), 1, 2, transfer ? 2 : 0);
         text(to, arrivalName, 14, INK);
@@ -540,6 +643,7 @@ public class Main extends Activity {
         fetch(vehicle(id, time), request, o -> {
             JSONArray s = o.getJSONObject("stops").getJSONArray("stop");
             body.removeAllViews();
+            oldWarning(body);
             boolean riding = false;
             for (int i = 0; i < s.length(); i++) {
                 JSONObject x = s.getJSONObject(i);
@@ -555,7 +659,7 @@ public class Main extends Activity {
                 if (on) riding = true;
                 if (off) riding = false;
             }
-        });
+        }, () -> failed(body, () -> route(id, train, time, start, end)));
     }
 
     void composition(LinearLayout list, String id) {
@@ -564,6 +668,7 @@ public class Main extends Activity {
             JSONArray seg = o.getJSONObject("composition").getJSONObject("segments").getJSONArray("segment");
             JSONArray u = seg.getJSONObject(0).getJSONObject("composition").getJSONObject("units").getJSONArray("unit");
             list.removeAllViews();
+            oldWarning(list);
             for (int i = 0; i < u.length(); i++) {
                 JSONObject x = u.getJSONObject(i), m = x.optJSONObject("materialType");
                 String s = (i + 1) + ". " + (m == null ? "rijtuig" : m.optString("parent_type"));
@@ -572,7 +677,7 @@ public class Main extends Activity {
                 if (x.optString("hasToilets").matches("1|true")) s += " · wc";
                 text(list, s, 11, INK);
             }
-        });
+        }, () -> { if (list.getChildCount() > 0) failed(list, () -> composition(list, id)); });
     }
 
     // ---------- hulp ----------
@@ -589,32 +694,98 @@ public class Main extends Activity {
         JSONArray a = o.optJSONArray("station");
         if (a == null) return;
         stations.clear();
-        for (int i = 0; i < a.length(); i++) stations.add(a.getJSONObject(i).getString("name"));
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject x = a.getJSONObject(i);
+            String name = x.getString("name"), id = x.getString("id");
+            stations.add(name);
+            ids.put(name, id.substring(id.lastIndexOf('.') + 1));
+        }
     }
     static String format(String p, Date d) { return new SimpleDateFormat(p, new Locale("nl", "BE")).format(d); }
     static String encode(String s) {
         try { return URLEncoder.encode(s, "UTF-8"); } catch (UnsupportedEncodingException e) { return s; }
     }
-    /** token -1: altijd verwerken; anders enkel als het scherm nog hetzelfde is. */
-    void fetch(String path, int token, Reply reply) {
-        new Thread(() -> {
-            try {
-                HttpURLConnection c = (HttpURLConnection) new URL("https://api.irail.be/" + path + "&format=json&lang=nl").openConnection();
-                c.setRequestProperty("User-Agent", "TreinWear/2.0");
-                c.setConnectTimeout(10000);
-                c.setReadTimeout(15000);
-                StringBuilder sb = new StringBuilder();
-                try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"))) {
-                    for (String line; (line = r.readLine()) != null; ) sb.append(line);
-                }
-                runOnUiThread(() -> {
-                    if (token != -1 && token != request) return;
-                    try { reply.got(new JSONObject(sb.toString())); } catch (JSONException e) { error(); }
-                });
-            } catch (IOException e) {
-                runOnUiThread(() -> { if (token == request) error(); });
+    void oldWarning(ViewGroup box) {
+        if (savedAt != 0) text(box, "⚠ Offline, info van " + format("HH:mm", new Date(savedAt)), 11, RED);
+    }
+    void failed(LinearLayout box, Runnable again) {
+        box.removeAllViews();
+        String why = lastError.equals("HTTP 404") ? "Niet beschikbaar" : "Mislukt (" + lastError + ")";
+        link(box, why + " · tik om opnieuw").setOnClickListener(v -> again.run());
+    }
+    /** Houdt minstens 0,4 s tussen twee aanvragen (iRail laat er 3 per seconde toe). */
+    void pace() {
+        long wait;
+        synchronized (this) {
+            long now = SystemClock.elapsedRealtime();
+            wait = Math.max(0, nextCall - now);
+            nextCall = now + wait + 400;
+        }
+        SystemClock.sleep(wait);
+    }
+    String download(String url) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setRequestProperty("User-Agent", "TreinWear/4.0 (persoonlijke horloge-app)");
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(10000);
+        try {
+            int code = c.getResponseCode();
+            if (code != 200) throw new IOException("HTTP " + code);
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"))) {
+                for (String line; (line = r.readLine()) != null; ) sb.append(line).append('\n');
             }
-        }).start();
+            return sb.toString();
+        } finally {
+            c.disconnect();
+        }
+    }
+    void fetch(String path, int token, Reply reply) { fetch(path, token, reply, this::error); }
+    /** token -1: altijd verwerken; anders enkel als het scherm nog hetzelfde is. */
+    void fetch(String path, int token, Reply reply, Runnable fail) {
+        File file = saved(path);
+        long age = System.currentTimeMillis() - file.lastModified();
+        pool.execute(() -> {
+            String body = null, problem = "geen verbinding";
+            long from = 0;
+            for (int attempt = 0; body == null && attempt < 3; attempt++) {
+                if (token != -1 && token != request) return;
+                pace();
+                try {
+                    body = download("https://api.irail.be/" + path + "&format=json&lang=nl");
+                    write(file, body);
+                } catch (IOException e) {
+                    if (e.getMessage() != null && e.getMessage().startsWith("HTTP")) problem = e.getMessage();
+                    if (problem.equals("HTTP 404")) break;
+                    SystemClock.sleep(1000 * (attempt + 1));
+                }
+            }
+            if (body == null && file.exists() && age < 12 * 3600000) {
+                try { body = read(file); from = file.lastModified(); } catch (IOException ignored) {}
+            }
+            String result = body, why = problem;
+            long stamp = from;
+            runOnUiThread(() -> {
+                if (token != -1 && token != request) return;
+                lastError = why;
+                savedAt = stamp;
+                if (result == null) { fail.run(); return; }
+                try { reply.got(new JSONObject(result)); }
+                catch (JSONException e) { lastError = "onleesbaar antwoord"; fail.run(); }
+            });
+        });
+    }
+    File saved(String path) { return new File(getCacheDir(), "c" + path.hashCode()); }
+    static String read(File f) throws IOException {
+        try (DataInputStream in = new DataInputStream(new FileInputStream(f))) {
+            byte[] data = new byte[(int) f.length()];
+            in.readFully(data);
+            return new String(data, "UTF-8");
+        }
+    }
+    static void write(File f, String s) {
+        try (FileOutputStream out = new FileOutputStream(f)) { out.write(s.getBytes("UTF-8")); }
+        catch (IOException ignored) {}
     }
     void error() { Toast.makeText(this, "Ophalen mislukt", Toast.LENGTH_LONG).show(); }
 }
