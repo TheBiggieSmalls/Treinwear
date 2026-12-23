@@ -43,6 +43,7 @@ public class Main extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        System.setProperty("http.keepAlive", "false");   // geen dode verbindingen hergebruiken
         prefs = getSharedPreferences("trein", 0);
         from = prefs.getString("from", "");
         to = prefs.getString("to", "");
@@ -186,14 +187,17 @@ public class Main extends Activity {
             for (int i = 0; i < favs.size(); i++) {
                 int n = i;
                 String[] f = favs.get(i).split("\\|", 2);
-                TextView t = text(this, f[0] + "  ⋮", 12, INK);
+                TextView t = text(this, f[0], 12, INK);
+                t.setSingleLine();
+                t.setEllipsize(TextUtils.TruncateAt.END);
                 t.setBackground(box(WHITE, BLUE, 0));
                 t.setGravity(Gravity.CENTER_VERTICAL);
-                t.setPadding(dp(6), 0, dp(4), 0);
+                t.setPadding(dp(6), 0, dp(22), 0);
                 GridLayout.LayoutParams p = new GridLayout.LayoutParams();
                 p.width = width;
                 p.height = dp(46);
                 p.setMargins(dp(2), dp(2), dp(2), dp(2));
+                p.setGravity(Gravity.FILL);
                 t.setLayoutParams(p);
                 tiles.add(t);
                 Runnable start = () -> {
@@ -236,7 +240,7 @@ public class Main extends Activity {
                                 arriveBy = false;
                                 search();
                             } else if (s < 0 && Math.hypot(x - down[0], y - down[1]) <= dp(10)) {
-                                if (e.getX() > t.getWidth() * 0.7f) edit(n);
+                                if (e.getX() > t.getWidth() * 0.6f) edit(n);
                                 else { if (from.isEmpty()) from = f[1]; else to = f[1]; home(); }
                             }
                         }
@@ -255,6 +259,12 @@ public class Main extends Activity {
         }
         @Override protected void dispatchDraw(Canvas c) {
             super.dispatchDraw(c);
+            for (int i = 0; i < tiles.size(); i++) {
+                View o = tiles.get(i);
+                paint.setColor(i == source || i == target ? WHITE : GREY);
+                for (int k = -1; k <= 1; k++)
+                    c.drawCircle(o.getRight() - dp(10), (o.getTop() + o.getBottom()) / 2f + k * dp(6), dp(2), paint);
+            }
             if (source < 0) return;
             View s = tiles.get(source);
             float sx = s.getLeft() + s.getWidth() / 2f, sy = s.getTop() + s.getHeight() / 2f;
@@ -334,7 +344,7 @@ public class Main extends Activity {
         input.setTextColor(INK);
         input.setHintTextColor(GREY);
         input.setSingleLine();
-        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         l.addView(input);
         ScrollView scroll = new ScrollView(this);
         LinearLayout list = column(null, WHITE, 0);
@@ -345,7 +355,6 @@ public class Main extends Activity {
         List<String> favs = new ArrayList<>(), recent = recent();
         for (String f : favorites()) favs.add(f.split("\\|", 2)[1]);
         List<String> all = new ArrayList<>(stations);
-        Collections.sort(all, (a, b) -> Double.compare(busyness(b), busyness(a)));
         List<String> found = new ArrayList<>();
         Choice chosen = name -> {
             List<String> r = recent();
@@ -358,6 +367,11 @@ public class Main extends Activity {
             list.removeAllViews();
             found.clear();
             String q = norm(input.getText().toString());
+    Collections.sort(all, (a, b) -> {
+                int centraal = Boolean.compare(b.endsWith("Centraal"), a.endsWith("Centraal"));
+                return !norm(input.getText().toString()).isEmpty() && centraal != 0 ? centraal
+                    : Double.compare(busyness(b), busyness(a));
+            });
             if (q.isEmpty()) {
                 section(list, "Favorieten", favs, found, chosen);
                 section(list, "Recent", recent, found, chosen);
@@ -383,7 +397,9 @@ public class Main extends Activity {
             public void afterTextChanged(Editable e) {}
         });
         input.setOnEditorActionListener((v, action, event) -> {
-            if (!found.isEmpty() && !norm(input.getText().toString()).isEmpty()) chosen.chosen(found.get(0));
+            ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                .hideSoftInputFromWindow(input.getWindowToken(), 0);
+            filter.run();
             return true;
         });
     }
@@ -743,6 +759,12 @@ public class Main extends Activity {
     void fetch(String path, int token, Reply reply) { fetch(path, token, reply, this::error); }
     /** token -1: altijd verwerken; anders enkel als het scherm nog hetzelfde is. */
     void fetch(String path, int token, Reply reply, Runnable fail) {
+        boolean[] done = {false};
+        handler.postDelayed(() -> {
+            if (done[0] || token == -1 || token != request) return;
+            lastError = "te traag";
+            fail.run();
+        }, 12000);
         File file = saved(path);
         long age = System.currentTimeMillis() - file.lastModified();
         pool.execute(() -> {
@@ -766,6 +788,7 @@ public class Main extends Activity {
             String result = body, why = problem;
             long stamp = from;
             runOnUiThread(() -> {
+                done[0] = true;
                 if (token != -1 && token != request) return;
                 lastError = why;
                 savedAt = stamp;
