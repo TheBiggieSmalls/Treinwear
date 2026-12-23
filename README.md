@@ -52,6 +52,6 @@ Dienstregeling en realtime informatie komen van [iRail](https://api.irail.be), e
 
 ## Licentie
 
-Copyright © 2026 [JOUW NAAM]. Alle rechten voorbehouden. Dit is **geen** opensourcesoftware. Zie [LICENSE](LICENSE).
+Copyright © 2026 TheBiggieSmalls. Alle rechten voorbehouden. Dit is **geen** opensourcesoftware. Zie [LICENSE](LICENSE).
 
 NMBS, SNCB en andere merknamen zijn eigendom van hun respectieve eigenaars.
