@@ -15,7 +15,7 @@ import java.text.SimpleDateFormat;
 import java.util.*;
 
 public class Main extends Activity {
-    static final int BLUE = 0xFF0B5FA5, PALE = 0xFFD6E7F5, BG = 0xFFF2F6FA, WHITE = 0xFFFFFFFF,
+    static final int BLUE = 0xFF0066AD, PALE = 0xFFD6E7F5, BG = 0xFFF2F6FA, WHITE = 0xFFFFFFFF,
         INK = 0xFF101820, GREY = 0xFF5F6770, GREEN = 0xFF23805A, RED = 0xFFD0101C;
     SharedPreferences prefs;
     final Handler handler = new Handler(Looper.getMainLooper());
@@ -23,8 +23,11 @@ public class Main extends Activity {
     String from = "", to = "";
     Calendar when;
     boolean arriveBy;
-    int screen, request;   // 0 start, 1 overige, 2 resultaten, 3 details
+    int screen, request;   // 0 start, 1 overige, 2 resultaten, 3 details, 4 trein
     LinearLayout results;
+    JSONObject current;
+    boolean dragging;
+    float downX, downY;
     final Runnable refresh = new Runnable() { public void run() { load(); handler.postDelayed(this, 60000); } };
 
     interface Reply { void got(JSONObject o) throws JSONException; }
@@ -42,7 +45,22 @@ public class Main extends Activity {
     @Override protected void onPause() { super.onPause(); handler.removeCallbacks(refresh); }
     @Override protected void onResume() { super.onResume(); if (screen == 2) { handler.removeCallbacks(refresh); handler.post(refresh); } }
     @Override public void onBackPressed() {
-        if (screen == 3) search(); else if (screen != 0) home(); else super.onBackPressed();
+        if (screen == 4) details(current); else if (screen == 3) search(); else if (screen != 0) home(); else super.onBackPressed();
+    }
+
+    // Vegen naar rechts = een pagina terug (het systeem zou de app sluiten)
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { downX = e.getRawX(); downY = e.getRawY(); }
+        else if (e.getActionMasked() == MotionEvent.ACTION_UP && !dragging) {
+            float dx = e.getRawX() - downX, dy = Math.abs(e.getRawY() - downY);
+            if (dx > getResources().getDisplayMetrics().widthPixels * 0.3f && dy < dx / 2) {
+                e.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(e);
+                onBackPressed();
+                return true;
+            }
+        }
+        return super.dispatchTouchEvent(e);
     }
 
     // ---------- bouwstenen ----------
@@ -171,6 +189,7 @@ public class Main extends Activity {
                 tiles.add(t);
                 Runnable start = () -> {
                     source = n;
+                    dragging = true;
                     getParent().requestDisallowInterceptTouchEvent(true);
                     t.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                     paintTiles();
@@ -198,6 +217,7 @@ public class Main extends Activity {
                         handler.removeCallbacks(start);
                         int s = source, d = target;
                         source = target = -1;
+                        dragging = false;
                         paintTiles();
                         if (a == MotionEvent.ACTION_UP) {
                             if (s >= 0 && d >= 0) {
@@ -374,58 +394,116 @@ public class Main extends Activity {
     }
 
     // ---------- reisdetails ----------
+    /** Tekent de lijn met opstap-, tussen- en afstappunten. Lijn: 0 geen, 1 vol, 2 stippel. */
+    class Rail extends View {
+        final int above, mark, below;   // mark: 0 geen, 1 opstappen, 2 afstappen, 3 tussenstop
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Rail(int above, int mark, int below) { super(Main.this); this.above = above; this.mark = mark; this.below = below; }
+        void line(Canvas c, int type, float from, float until) {
+            float x = getWidth() / 2f;
+            if (type == 1) { p.setColor(BLUE); c.drawRect(x - dp(1), from, x + dp(1), until, p); }
+            if (type == 2) {
+                p.setColor(INK);
+                for (float y = from + dp(2); y < until; y += dp(7)) c.drawRect(x - dp(1), y, x + dp(1), Math.min(y + dp(4), until), p);
+            }
+        }
+        @Override protected void onDraw(Canvas c) {
+            float x = getWidth() / 2f, y = dp(10);
+            line(c, above, 0, mark == 0 ? getHeight() / 2f : y);
+            line(c, below, mark == 0 ? getHeight() / 2f : y, getHeight());
+            if (mark == 0) return;
+            float r = dp(mark == 1 ? 9 : mark == 2 ? 7 : 5);
+            p.setColor(BLUE);
+            c.drawCircle(x, y, r, p);
+            p.setColor(WHITE);
+            if (mark != 1) { c.drawCircle(x, y, r - dp(2), p); return; }
+            c.drawRoundRect(x - dp(4), y - dp(5), x + dp(4), y + dp(3), dp(2), dp(2), p);
+            c.drawCircle(x - dp(3), y + dp(5), dp(1), p);
+            c.drawCircle(x + dp(3), y + dp(5), dp(1), p);
+            p.setColor(BLUE);
+            c.drawRect(x - dp(3), y - dp(3), x + dp(3), y, p);
+        }
+    }
+
+    /** Een rij: tijd | lijn | inhoud. Geeft de inhoudskolom terug. */
+    LinearLayout node(ViewGroup parent, String time, boolean late, int above, int mark, int below) {
+        LinearLayout r = new LinearLayout(this);
+        parent.addView(r, new LinearLayout.LayoutParams(-1, -2));
+        TextView t = text(r, time, 13, late ? RED : INK);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setLayoutParams(new LinearLayout.LayoutParams(dp(42), -2));
+        r.addView(new Rail(above, mark, below), new LinearLayout.LayoutParams(dp(24), -1));
+        LinearLayout content = column(null, WHITE, 0);
+        r.addView(content, new LinearLayout.LayoutParams(0, -2, 1));
+        return content;
+    }
+    TextView link(ViewGroup p, String s) {
+        TextView t = text(p, s, 12, BLUE);
+        t.setPadding(0, dp(9), 0, dp(9));
+        return t;
+    }
+    String timed(long time, String delay) { return clock(time) + (delay.isEmpty() ? "" : "\n" + delay); }
+
     void details(JSONObject c) {
+        current = c;
         LinearLayout l = page(3);
         header(l, "‹ Reisdetails").setOnClickListener(v -> search());
         LinearLayout body = column(l, WHITE, 0);
-        pad(body, 8, 16);
+        body.setPadding(side() / 2, dp(12), side() / 2, dp(16));
         try {
-            JSONObject vias = c.optJSONObject("vias");
-            JSONObject dep = c.getJSONObject("departure");
-            if (vias != null) {
-                JSONArray v = vias.getJSONArray("via");
-                for (int i = 0; i < v.length(); i++) {
-                    JSONObject x = v.getJSONObject(i);
-                    leg(body, dep, x.getJSONObject("arrival"), x.getString("station"));
-                    dep = x.getJSONObject("departure");
-                    dep.put("station", x.getString("station"));
-                    dep.put("stationinfo", x.getJSONObject("stationinfo"));
-                    text(body, "⇄ Overstappen", 12, GREY);
-                }
+            JSONObject vias = c.optJSONObject("vias"), dep = c.getJSONObject("departure"), end = c.getJSONObject("arrival");
+            JSONArray v = vias == null ? new JSONArray() : vias.getJSONArray("via");
+            for (int i = 0; i < v.length(); i++) {
+                JSONObject x = v.getJSONObject(i), in = x.getJSONObject("arrival"), out = x.getJSONObject("departure");
+                String station = x.getString("station");
+                leg(body, dep, in, station, true);
+                long wait = (out.getLong("time") + out.optInt("delay") - in.getLong("time") - in.optInt("delay")) / 60;
+                TextView w = text(node(body, "", false, 2, 0, 2), "Overstaptijd " + wait + " min", 12, INK);
+                w.setPadding(0, dp(18), 0, dp(22));
+                dep = out;
+                dep.put("station", station);
+                dep.put("stationinfo", x.getJSONObject("stationinfo"));
             }
-            leg(body, dep, c.getJSONObject("arrival"), c.getJSONObject("arrival").getString("station"));
+            leg(body, dep, end, end.getString("station"), false);
         } catch (JSONException e) { error(); }
     }
 
-    void stop(ViewGroup p, long time, String delay, String name, String platform) {
-        LinearLayout r = row(p);
-        r.setGravity(Gravity.TOP);
-        TextView t = text(r, clock(time) + (delay.isEmpty() ? "" : "\n" + delay), 13, delay.isEmpty() ? INK : RED);
-        t.setLayoutParams(new LinearLayout.LayoutParams(dp(48), -2));
-        text(r, "○ ", 13, BLUE);
-        text(r, name + (platform.isEmpty() ? "" : "\nSpoor " + platform), 13, INK);
-    }
-
-    void leg(LinearLayout body, JSONObject d, JSONObject a, String arrivalName) throws JSONException {
+    void leg(LinearLayout body, JSONObject d, JSONObject a, String arrivalName, boolean transfer) throws JSONException {
         String id = d.getString("vehicle");
         JSONObject info = d.optJSONObject("vehicleinfo"), dir = d.optJSONObject("direction");
         String train = info == null ? id : info.optString("shortname", id);
-        stop(body, d.getLong("time"), delay(d), d.getString("station"), d.optString("platform", "?"));
-        LinearLayout extra = column(body, WHITE, 0);
-        extra.setPadding(dp(56), 0, 0, dp(6));
-        text(extra, train + (dir == null ? "" : " naar " + dir.optString("name")), 11, BLUE);
-        TextView comp = text(extra, "Treinsamenstelling ›", 12, BLUE);
-        comp.setPadding(0, dp(8), 0, dp(8));
-        LinearLayout compList = column(extra, WHITE, 0);
-        comp.setOnClickListener(v -> composition(compList, id));
-        TextView toggle = text(extra, "Tussenstops ﹀", 12, BLUE);
-        toggle.setPadding(0, dp(8), 0, dp(8));
-        LinearLayout stops = column(body, WHITE, 0);
         String start = d.getJSONObject("stationinfo").getString("id"), end = a.getJSONObject("stationinfo").getString("id");
         long time = d.getLong("time");
+
+        LinearLayout from = node(body, timed(time, delay(d)), !delay(d).isEmpty(), 0, 1, 1);
+        text(from, d.getString("station"), 14, INK);
+        text(from, "Spoor " + d.optString("platform", "?"), 12, GREY);
+        link(from, train + (dir == null ? "" : " naar " + dir.optString("name")) + " ›")
+            .setOnClickListener(v -> route(id, train, time, start, end));
+        TextView comp = link(from, "Treinsamenstelling ﹀");
+        LinearLayout compList = column(from, WHITE, 0);
+        comp.setOnClickListener(v -> {
+            if (compList.getChildCount() > 0) {
+                compList.removeAllViews();
+                comp.setText("Treinsamenstelling ﹀");
+            } else {
+                text(compList, "Laden…", 11, GREY);
+                comp.setText("Treinsamenstelling ︿");
+                composition(compList, id);
+            }
+        });
+        TextView toggle = link(from, "Tussenstops ﹀");
+        LinearLayout stops = column(body, WHITE, 0);
         toggle.setOnClickListener(v -> {
-            if (stops.getChildCount() > 0) { stops.removeAllViews(); return; }
-            fetch("vehicle/?id=" + encode(id) + "&date=" + format("ddMMyy", new Date(time * 1000)), request, o -> {
+            if (stops.getChildCount() > 0) {
+                stops.removeAllViews();
+                toggle.setText("Tussenstops ﹀");
+                return;
+            }
+            node(stops, "", false, 1, 0, 1);
+            toggle.setText("Tussenstops ︿");
+            fetch(vehicle(id, time), request, o -> {
+                if (stops.getChildCount() == 0) return;
                 JSONArray s = o.getJSONObject("stops").getJSONArray("stop");
                 stops.removeAllViews();
                 boolean inside = false;
@@ -433,18 +511,56 @@ public class Main extends Activity {
                 for (int i = 0; i < s.length(); i++) {
                     JSONObject x = s.getJSONObject(i);
                     String station = x.getJSONObject("stationinfo").getString("id");
-                    if (station.equals(end)) break;
-                    if (inside) { stop(stops, x.getLong("time"), "", x.getString("station"), ""); count++; }
+                    if (inside && station.equals(end)) break;
+                    if (inside) {
+                        LinearLayout n = node(stops, clock(x.getLong("time")), false, 1, 3, 1);
+                        text(n, x.getString("station"), 13, INK).setPadding(0, 0, 0, dp(14));
+                        count++;
+                    }
                     if (station.equals(start)) inside = true;
                 }
+                if (count == 0) node(stops, "", false, 1, 0, 1);
                 toggle.setText("Tussenstops (" + count + ") ︿");
             });
         });
-        stop(body, a.getLong("time"), delay(a), arrivalName, a.optString("platform", "?"));
+        LinearLayout to = node(body, timed(a.getLong("time"), delay(a)), !delay(a).isEmpty(), 1, 2, transfer ? 2 : 0);
+        text(to, arrivalName, 14, INK);
+        text(to, "Spoor " + a.optString("platform", "?"), 12, GREY);
+    }
+
+    String vehicle(String id, long time) { return "vehicle/?id=" + encode(id) + "&date=" + format("ddMMyy", new Date(time * 1000)); }
+
+    /** Volledig traject van een trein, van vertrek tot eindpunt. */
+    void route(String id, String train, long time, String start, String end) {
+        LinearLayout l = page(4);
+        header(l, "‹ " + train).setOnClickListener(v -> details(current));
+        LinearLayout body = column(l, WHITE, 0);
+        body.setPadding(side() / 2, dp(12), side() / 2, dp(16));
+        text(body, "Laden…", 13, INK);
+        fetch(vehicle(id, time), request, o -> {
+            JSONArray s = o.getJSONObject("stops").getJSONArray("stop");
+            body.removeAllViews();
+            boolean riding = false;
+            for (int i = 0; i < s.length(); i++) {
+                JSONObject x = s.getJSONObject(i);
+                String station = x.getJSONObject("stationinfo").getString("id");
+                boolean on = station.equals(start), off = riding && station.equals(end);
+                int mark = on ? 1 : off ? 2 : 3;
+                LinearLayout n = node(body, timed(x.getLong("time"), delay(x)), !delay(x).isEmpty(),
+                    i == 0 ? 0 : 1, mark, i == s.length() - 1 ? 0 : 1);
+                TextView name = text(n, x.getString("station") + (on ? "\nOpstappen" : off ? "\nAfstappen" : ""), 13, INK);
+                if (on || off) name.setTypeface(Typeface.DEFAULT_BOLD);
+                text(n, "Spoor " + x.optString("platform", "?") + (x.optInt("canceled") == 1 ? " · AFGESCHAFT" : ""), 11, GREY)
+                    .setPadding(0, 0, 0, dp(14));
+                if (on) riding = true;
+                if (off) riding = false;
+            }
+        });
     }
 
     void composition(LinearLayout list, String id) {
         fetch("composition/?id=" + encode(id), request, o -> {
+            if (list.getChildCount() == 0) return;
             JSONArray seg = o.getJSONObject("composition").getJSONObject("segments").getJSONArray("segment");
             JSONArray u = seg.getJSONObject(0).getJSONObject("composition").getJSONObject("units").getJSONArray("unit");
             list.removeAllViews();
