@@ -51,7 +51,7 @@ public class Main extends Activity {
         from = prefs.getString("from", "");
         to = prefs.getString("to", "");
         try { parseStations(new JSONObject(prefs.getString("stations", "{}"))); } catch (JSONException ignored) {}
-        fetch("stations/?", -1, o -> { prefs.edit().putString("stations", o.toString()).apply(); parseStations(o); }, () -> { if (stations.isEmpty()) error(); });
+        fetch("stations?", -1, o -> { prefs.edit().putString("stations", o.toString()).apply(); parseStations(o); }, () -> { if (stations.isEmpty()) error(); });
         loadInfo();
         home();
     }
@@ -456,7 +456,7 @@ public class Main extends Activity {
     }
 
     String query() {
-        String q = "connections/?from=" + encode(from) + "&to=" + encode(to) + "&timesel=" + (arriveBy ? "arrival" : "departure");
+        String q = "connections?from=" + encode(from) + "&to=" + encode(to) + "&timesel=" + (arriveBy ? "arrival" : "departure");
         if (when != null) q += "&date=" + format("ddMMyy", when.getTime()) + "&time=" + format("HHmm", when.getTime());
         return q;
     }
@@ -665,7 +665,7 @@ public class Main extends Activity {
             } else {
                 text(compList, "Laden…", 11, GREY);
                 comp.setText("Treinsamenstelling ︿");
-                composition(compList, id);
+                composition(compList, id, time);
             }
         });
         TextView toggle = link(from, "Tussenstops ﹀");
@@ -677,6 +677,17 @@ public class Main extends Activity {
                 return;
             }
             legColor = color;
+            JSONObject known = d.optJSONObject("stops");
+            JSONArray halts = known == null ? null : known.optJSONArray("stop");
+            if (halts != null) {
+                for (int i = 0; i < halts.length(); i++) {
+                    JSONObject x = halts.optJSONObject(i);
+                    LinearLayout n = node(stops, clock(x.optLong("scheduledArrivalTime")), false, 1, 3, 1);
+                    text(n, x.optString("station"), 13, INK).setPadding(0, 0, 0, dp(14));
+                }
+                toggle.setText("Tussenstops (" + halts.length() + ") ︿");
+                return;
+            }
             text(node(stops, "", false, 1, 0, 1), "Laden…", 11, GREY);
             toggle.setText("Tussenstops ︿");
             fetch(vehicle(id, time), request, o -> {
@@ -707,7 +718,7 @@ public class Main extends Activity {
         text(to, "Spoor " + a.optString("platform", "?"), 12, GREY);
     }
 
-    String vehicle(String id, long time) { return "vehicle/?id=" + encode(id) + "&date=" + format("ddMMyy", new Date(time * 1000)); }
+    String vehicle(String id, long time) { return "vehicle?id=" + encode(id) + "&date=" + format("ddMMyy", new Date(time * 1000)); }
 
     /** Volledig traject van een trein, van vertrek tot eindpunt. */
     void route(String id, String train, long time, String start, String end) {
@@ -740,8 +751,8 @@ public class Main extends Activity {
         }, () -> failed(body, () -> route(id, train, time, start, end)));
     }
 
-    void composition(LinearLayout list, String id) {
-        fetch("composition/?id=" + encode(id), request, o -> {
+    void composition(LinearLayout list, String id, long time) {
+        fetch("composition?id=" + encode(id) + "&date=" + format("ddMMyy", new Date(time * 1000)), request, o -> {
             if (list.getChildCount() == 0) return;
             JSONArray seg = o.getJSONObject("composition").getJSONObject("segments").getJSONArray("segment");
             JSONArray u = seg.getJSONObject(0).getJSONObject("composition").getJSONObject("units").getJSONArray("unit");
@@ -755,7 +766,7 @@ public class Main extends Activity {
                 if (x.optString("hasToilets").matches("1|true")) s += " · wc";
                 text(list, s, 11, INK);
             }
-        }, () -> { if (list.getChildCount() > 0) failed(list, () -> composition(list, id)); });
+        }, () -> { if (list.getChildCount() > 0) failed(list, () -> composition(list, id, time)); });
     }
 
     // ---------- hulp ----------
@@ -836,7 +847,7 @@ public class Main extends Activity {
                 if (token != -1 && token != request) return;
                 pace();
                 try {
-                    body = download("https://api.irail.be/" + path + "&format=json&lang=nl");
+                    body = download("https://api.irail.be/v1/" + path + "&format=json&lang=nl");
                     write(file, body);
                 } catch (IOException e) {
                     if (e.getMessage() != null && e.getMessage().startsWith("HTTP")) problem = e.getMessage();

@@ -1,6 +1,19 @@
 plugins { id 'com.android.application' }
+// Elke GitHub-build krijgt een hoger versienummer, zodat updaten altijd kan
+def run = (System.getenv('GITHUB_RUN_NUMBER') ?: '0') as int
 android {
     namespace 'be.treinwear'
     compileSdk 34
-    defaultConfig { applicationId 'be.treinwear'; minSdk 25; targetSdk 33; versionCode 8; versionName '8.0' }
+    defaultConfig {
+        applicationId 'be.treinwear'; minSdk 25; targetSdk 33
+        versionCode 100 + run; versionName "9.${run}"
+    }
+    // Vaste sleutel: nooit verwijderen of vervangen
+    signingConfigs {
+        fixed {
+            storeFile file('treinwear.p12'); storeType 'pkcs12'
+            storePassword 'treinwear'; keyAlias 'trein'; keyPassword 'treinwear'
+        }
+    }
+    buildTypes { debug { signingConfig signingConfigs.fixed } }
 }
