@@ -52,8 +52,6 @@ Dienstregeling en realtime informatie komen van [iRail](https://api.irail.be), e
 
 ## Licentie
 
-## Licentie
-
 TreinWear is open-sourcesoftware en wordt uitgebracht onder de **GNU General Public License v3.0 (GPL-3.0)**.
 
 Je mag de software vrij gebruiken, bestuderen, aanpassen en verspreiden, zolang je de voorwaarden van de GPL-3.0 respecteert.
