@@ -456,7 +456,7 @@ public class Main extends Activity {
     }
 
     String query() {
-        String q = "connections?from=" + encode(from) + "&to=" + encode(to) + "&timesel=" + (arriveBy ? "arrival" : "departure");
+        String q = "connections?from=" + encode(from) + "&to=" + encode(to) + "&timesel=" + (arriveBy ? "arrival" : "departure") + "&typeOfTransport=no_international_trains";
         if (when != null) q += "&date=" + format("ddMMyy", when.getTime()) + "&time=" + format("HHmm", when.getTime());
         return q;
     }
@@ -469,7 +469,9 @@ public class Main extends Activity {
     }
 
     void showList(JSONObject o) throws JSONException {
-            JSONArray list = o.getJSONArray("connection");
+            JSONArray all = o.getJSONArray("connection"), list = new JSONArray();
+            for (int i = 0; i < all.length(); i++)
+                if (!highSpeed(all.getJSONObject(i))) list.put(all.getJSONObject(i));
             listTime = savedAt == 0 ? System.currentTimeMillis() : savedAt;
             results.removeAllViews();
             updated = chip(results, (savedAt == 0 ? "↻ Bijgewerkt om " + format("HH:mm", new Date())
@@ -477,12 +479,26 @@ public class Main extends Activity {
                 updated.setText("Vernieuwen…");
                 load();
             });
-            if (list.length() == 0) return;
-            long first = list.getJSONObject(0).getJSONObject("departure").getLong("time");
-            long last = list.getJSONObject(list.length() - 1).getJSONObject("departure").getLong("time");
+            if (all.length() == 0) return;
+            // grenzen uit alle resultaten, zodat Vroeger/Later ook werkt als alles weggefilterd is
+            long first = all.getJSONObject(0).getJSONObject("departure").getLong("time");
+            long last = all.getJSONObject(all.length() - 1).getJSONObject("departure").getLong("time");
             chip(results, "︿ Vroeger", BG, BLUE, () -> shift(first - 3600));
             for (int i = 0; i < list.length(); i++) card(list.getJSONObject(i));
             chip(results, "﹀ Later", BG, BLUE, () -> shift(last + 60));
+    }
+    /** Zit er een ICE, TGV, Thalys of Eurostar in deze verbinding? */
+    static boolean highSpeed(JSONObject c) throws JSONException {
+        List<JSONObject> legs = new ArrayList<>();
+        legs.add(c.getJSONObject("departure"));
+        JSONObject vias = c.optJSONObject("vias");
+        if (vias != null) {
+            JSONArray v = vias.getJSONArray("via");
+            for (int i = 0; i < v.length(); i++) legs.add(v.getJSONObject(i).getJSONObject("departure"));
+        }
+        for (JSONObject d : legs)
+            if (trainName(d).matches("(ICE|TGV|THA|EST|EUR).*")) return true;
+        return false;
     }
     void shift(long seconds) {
         when = Calendar.getInstance();
@@ -668,24 +684,26 @@ public class Main extends Activity {
                 composition(compList, id, time);
             }
         });
-        TextView toggle = link(from, "Tussenstops ﹀");
+        JSONObject known = d.optJSONObject("stops");
+        JSONArray halts = known == null ? null : known.optJSONArray("stop");
+        String label = halts == null ? "Tussenstops" : "Tussenstops (" + halts.length() + ")";
+        TextView toggle = link(from, label + " ﹀");
         LinearLayout stops = column(body, WHITE, 0);
         toggle.setOnClickListener(v -> {
             if (stops.getChildCount() > 0) {
                 stops.removeAllViews();
-                toggle.setText("Tussenstops ﹀");
+                toggle.setText(toggle.getText().toString().replace("︿", "﹀"));
                 return;
             }
             legColor = color;
-            JSONObject known = d.optJSONObject("stops");
-            JSONArray halts = known == null ? null : known.optJSONArray("stop");
             if (halts != null) {
                 for (int i = 0; i < halts.length(); i++) {
                     JSONObject x = halts.optJSONObject(i);
                     LinearLayout n = node(stops, clock(x.optLong("scheduledArrivalTime")), false, 1, 3, 1);
                     text(n, x.optString("station"), 13, INK).setPadding(0, 0, 0, dp(14));
                 }
-                toggle.setText("Tussenstops (" + halts.length() + ") ︿");
+                if (halts.length() == 0) node(stops, "", false, 1, 0, 1);
+                toggle.setText(label + " ︿");
                 return;
             }
             text(node(stops, "", false, 1, 0, 1), "Laden…", 11, GREY);
