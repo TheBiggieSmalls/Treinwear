@@ -52,6 +52,12 @@ Dienstregeling en realtime informatie komen van [iRail](https://api.irail.be), e
 
 ## Licentie
 
-Copyright © 2026 TheBiggieSmalls. Alle rechten voorbehouden. Dit is **geen** opensourcesoftware. Zie [LICENSE](LICENSE).
+## Licentie
+
+TreinWear is open-sourcesoftware en wordt uitgebracht onder de **GNU General Public License v3.0 (GPL-3.0)**.
+
+Je mag de software vrij gebruiken, bestuderen, aanpassen en verspreiden, zolang je de voorwaarden van de GPL-3.0 respecteert.
+
+Zie [LICENSE](LICENSE) voor de volledige licentievoorwaarden.
 
 NMBS, SNCB en andere merknamen zijn eigendom van hun respectieve eigenaars.
