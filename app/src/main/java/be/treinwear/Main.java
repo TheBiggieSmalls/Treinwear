@@ -34,6 +34,9 @@ public class Main extends Activity {
     final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool();
     final Map<String, String> ids = new HashMap<>(), aliases = new HashMap<>();
     final Map<String, Double> busy = new HashMap<>();
+    final Map<String, String> hays = new HashMap<>();
+    int legColor = BLUE;
+    String legTrain = "";
     boolean dragging;
     float downX, downY;
     final Runnable refresh = new Runnable() { public void run() { load(); handler.postDelayed(this, 60000); } };
@@ -310,6 +313,7 @@ public class Main extends Activity {
         });
     }
     void parseInfo(String csv) {
+        hays.clear();
         for (String line : csv.split("\n")) {
             String[] c = line.trim().split(",", -1);
             if (c.length < 12 || !c[0].startsWith("http")) continue;
@@ -355,6 +359,7 @@ public class Main extends Activity {
         List<String> favs = new ArrayList<>(), recent = recent();
         for (String f : favorites()) favs.add(f.split("\\|", 2)[1]);
         List<String> all = new ArrayList<>(stations);
+        Collections.sort(all, (a, b) -> Double.compare(busyness(b), busyness(a)));
         List<String> found = new ArrayList<>();
         Choice chosen = name -> {
             List<String> r = recent();
@@ -367,11 +372,6 @@ public class Main extends Activity {
             list.removeAllViews();
             found.clear();
             String q = norm(input.getText().toString());
-    Collections.sort(all, (a, b) -> {
-                int centraal = Boolean.compare(b.endsWith("Centraal"), a.endsWith("Centraal"));
-                return !norm(input.getText().toString()).isEmpty() && centraal != 0 ? centraal
-                    : Double.compare(busyness(b), busyness(a));
-            });
             if (q.isEmpty()) {
                 section(list, "Favorieten", favs, found, chosen);
                 section(list, "Recent", recent, found, chosen);
@@ -380,12 +380,15 @@ public class Main extends Activity {
             }
             List<String> first = new ArrayList<>(), starts = new ArrayList<>(), rest = new ArrayList<>();
             for (String name : all) {
-                String hay = " " + norm(name + " " + aliases.get(ids.get(name)));
+                String hay = hays.get(name);
+                if (hay == null) hays.put(name, hay = " " + norm(name + " " + aliases.get(ids.get(name))));
                 if (!hay.contains(q)) continue;
                 if (!hay.contains(" " + q)) rest.add(name);
                 else if (favs.contains(name) || recent.contains(name)) first.add(name);
                 else starts.add(name);
             }
+            // Centraal eerst
+            Collections.sort(starts, (a, b) -> Boolean.compare(b.endsWith("Centraal"), a.endsWith("Centraal")));
             first.addAll(starts);
             first.addAll(rest);
             section(list, "", first.subList(0, Math.min(25, first.size())), found, chosen);
@@ -488,6 +491,52 @@ public class Main extends Activity {
         search();
     }
 
+    static int trainColor(String train) {
+        if (train.startsWith("IC")) return 0xFF34508F;
+        if (train.startsWith("S")) return 0xFFF5B800;
+        if (train.startsWith("L")) return 0xFF3D8FCB;
+        return 0xFF6B7683;
+    }
+    static String trainName(JSONObject d) {
+        JSONObject info = d.optJSONObject("vehicleinfo");
+        String id = d.optString("vehicle");
+        return info == null ? id.substring(id.lastIndexOf('.') + 1) : info.optString("shortname", id);
+    }
+    /** Bolletje met een trein, of een S voor S-treinen. */
+    void badge(Canvas c, Paint p, float x, float y, float r, String train) {
+        p.setColor(trainColor(train));
+        c.drawCircle(x, y, r, p);
+        if (train.startsWith("S")) {
+            p.setColor(INK);
+            p.setTextSize(r * 1.5f);
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setTypeface(Typeface.DEFAULT_BOLD);
+            c.drawText("S", x, y + r * 0.53f, p);
+            return;
+        }
+        float u = r / 9f;
+        p.setColor(WHITE);
+        c.drawRoundRect(x - 4 * u, y - 5 * u, x + 4 * u, y + 3 * u, 2 * u, 2 * u, p);
+        c.drawCircle(x - 3 * u, y + 5 * u, u, p);
+        c.drawCircle(x + 3 * u, y + 5 * u, u, p);
+        p.setColor(trainColor(train));
+        c.drawRect(x - 3 * u, y - 3 * u, x + 3 * u, y, p);
+    }
+    /** Een stuk lijn per trein, met een bolletje waar je (over)stapt. */
+    class Legs extends View {
+        final List<String> trains;
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Legs(List<String> trains) { super(Main.this); this.trains = trains; }
+        @Override protected void onDraw(Canvas c) {
+            float r = dp(7), y = getHeight() / 2f, step = (getWidth() - r) / trains.size();
+            for (int i = 0; i < trains.size(); i++) {
+                p.setColor(trainColor(trains.get(i)));
+                c.drawRect(r + i * step, y - dp(2), r + (i + 1) * step, y + dp(2), p);
+            }
+            for (int i = 0; i < trains.size(); i++) badge(c, p, r + i * step, y, r, trains.get(i));
+        }
+    }
+
     void card(JSONObject c) throws JSONException {
         JSONObject d = c.getJSONObject("departure"), a = c.getJSONObject("arrival");
         JSONObject vias = c.optJSONObject("vias");
@@ -497,16 +546,22 @@ public class Main extends Activity {
         pad(card, 8, 8);
         if (d.optInt("canceled") == 1 || a.optInt("canceled") == 1) text(card, "AFGESCHAFT", 13, RED);
         LinearLayout r = row(card);
-        text(r, clock(d.getLong("time")), 15, INK);
-        weight(text(r, " ●━━━━ ", 12, BLUE), 1);
-        ((TextView) r.getChildAt(1)).setGravity(Gravity.CENTER);
-        text(r, clock(a.getLong("time")), 15, INK);
+        text(r, clock(d.getLong("time")), 14, INK);
+        List<String> trains = new ArrayList<>();
+        trains.add(trainName(d));
+        for (int i = 0; i < changes; i++) trains.add(trainName(vias.getJSONArray("via").getJSONObject(i).getJSONObject("departure")));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(20), 1);
+        lp.setMargins(dp(4), 0, dp(4), 0);
+        r.addView(new Legs(trains), lp);
+        text(r, clock(a.getLong("time")), 14, INK);
         LinearLayout delays = row(card);
         weight(text(delays, delay(d), 12, RED), 1);
         text(delays, delay(a), 12, RED);
         LinearLayout info = row(card);
-        weight(text(info, "Spoor " + d.optString("platform", "?") + (changes > 0 ? " · " + changes + "× over" : ""), 11, INK), 1);
-        text(info, c.optInt("duration") / 60 + " min", 11, GREY);
+        weight(text(info, "Spoor " + d.optString("platform", "?"), 11, INK), 1);
+        int min = c.optInt("duration") / 60;
+        text(info, (min >= 60 ? min / 60 + " u " : "") + min % 60 + " min"
+            + (changes == 0 ? "" : ", " + changes + (changes == 1 ? " overstap" : " overstappen")), 10, GREY);
         card.setOnClickListener(v -> details(c));
     }
 
@@ -515,10 +570,12 @@ public class Main extends Activity {
     class Rail extends View {
         final int above, mark, below;   // mark: 0 geen, 1 opstappen, 2 afstappen, 3 tussenstop
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        int color = legColor;
+        String train = "";
         Rail(int above, int mark, int below) { super(Main.this); this.above = above; this.mark = mark; this.below = below; }
         void line(Canvas c, int type, float from, float until) {
             float x = getWidth() / 2f;
-            if (type == 1) { p.setColor(BLUE); c.drawRect(x - dp(1), from, x + dp(1), until, p); }
+            if (type == 1) { p.setColor(color); c.drawRect(x - dp(1), from, x + dp(1), until, p); }
             if (type == 2) {
                 p.setColor(INK);
                 for (float y = from + dp(2); y < until; y += dp(7)) c.drawRect(x - dp(1), y, x + dp(1), Math.min(y + dp(4), until), p);
@@ -529,16 +586,12 @@ public class Main extends Activity {
             line(c, above, 0, mark == 0 ? getHeight() / 2f : y);
             line(c, below, mark == 0 ? getHeight() / 2f : y, getHeight());
             if (mark == 0) return;
-            float r = dp(mark == 1 ? 9 : mark == 2 ? 7 : 5);
-            p.setColor(BLUE);
+            if (mark == 1) { badge(c, p, x, y, dp(9), train); return; }
+            float r = dp(mark == 2 ? 7 : 5);
+            p.setColor(color);
             c.drawCircle(x, y, r, p);
             p.setColor(WHITE);
-            if (mark != 1) { c.drawCircle(x, y, r - dp(2), p); return; }
-            c.drawRoundRect(x - dp(4), y - dp(5), x + dp(4), y + dp(3), dp(2), dp(2), p);
-            c.drawCircle(x - dp(3), y + dp(5), dp(1), p);
-            c.drawCircle(x + dp(3), y + dp(5), dp(1), p);
-            p.setColor(BLUE);
-            c.drawRect(x - dp(3), y - dp(3), x + dp(3), y, p);
+            c.drawCircle(x, y, r - dp(2), p);
         }
     }
 
@@ -549,7 +602,9 @@ public class Main extends Activity {
         TextView t = text(r, time, 13, late ? RED : INK);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setLayoutParams(new LinearLayout.LayoutParams(dp(42), -2));
-        r.addView(new Rail(above, mark, below), new LinearLayout.LayoutParams(dp(24), -1));
+        Rail rail = new Rail(above, mark, below);
+        rail.train = legTrain;
+        r.addView(rail, new LinearLayout.LayoutParams(dp(24), -1));
         LinearLayout content = column(null, WHITE, 0);
         r.addView(content, new LinearLayout.LayoutParams(0, -2, 1));
         return content;
@@ -592,6 +647,9 @@ public class Main extends Activity {
         String train = info == null ? id : info.optString("shortname", id);
         String start = d.getJSONObject("stationinfo").getString("id"), end = a.getJSONObject("stationinfo").getString("id");
         long time = d.getLong("time");
+        int color = trainColor(train);
+        legColor = color;
+        legTrain = train;
 
         LinearLayout from = node(body, timed(time, delay(d)), !delay(d).isEmpty(), 0, 1, 1);
         text(from, d.getString("station"), 14, INK);
@@ -618,12 +676,14 @@ public class Main extends Activity {
                 toggle.setText("Tussenstops ﹀");
                 return;
             }
+            legColor = color;
             text(node(stops, "", false, 1, 0, 1), "Laden…", 11, GREY);
             toggle.setText("Tussenstops ︿");
             fetch(vehicle(id, time), request, o -> {
                 if (stops.getChildCount() == 0) return;
                 JSONArray s = o.getJSONObject("stops").getJSONArray("stop");
                 stops.removeAllViews();
+                legColor = color;
                 oldWarning(stops);
                 boolean inside = false;
                 int count = 0;
@@ -659,6 +719,8 @@ public class Main extends Activity {
         fetch(vehicle(id, time), request, o -> {
             JSONArray s = o.getJSONObject("stops").getJSONArray("stop");
             body.removeAllViews();
+            legColor = trainColor(train);
+            legTrain = train;
             oldWarning(body);
             boolean riding = false;
             for (int i = 0; i < s.length(); i++) {
