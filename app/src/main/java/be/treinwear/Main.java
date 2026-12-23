@@ -574,11 +574,27 @@ public class Main extends Activity {
         weight(text(delays, delay(d), 12, RED), 1);
         text(delays, delay(a), 12, RED);
         LinearLayout info = row(card);
-        weight(text(info, "Spoor " + d.optString("platform", "?"), 11, INK), 1);
+        weight(platform(info, d, 11, INK, ""), 1);
         int min = c.optInt("duration") / 60;
         text(info, (min >= 60 ? min / 60 + " u " : "") + min % 60 + " min"
             + (changes == 0 ? "" : ", " + changes + (changes == 1 ? " overstap" : " overstappen")), 10, GREY);
+        platformWarning(card, d, 11);
         card.setOnClickListener(v -> details(c));
+    }
+
+    // ---------- spoorwijziging ----------
+    static boolean changed(JSONObject o) {
+        JSONObject p = o.optJSONObject("platforminfo");
+        return p != null && "0".equals(p.optString("normal"));
+    }
+    /** Spoornummer, in het rood als het gewijzigd is. */
+    TextView platform(ViewGroup p, JSONObject o, int size, int color, String extra) {
+        TextView t = text(p, "Spoor " + o.optString("platform", "?") + extra, size, changed(o) ? RED : color);
+        if (changed(o)) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+    void platformWarning(ViewGroup p, JSONObject o, int size) {
+        if (changed(o)) text(p, "⚠ Spoorwijziging", size, 0xFFC24E12);
     }
 
     // ---------- reisdetails ----------
@@ -669,7 +685,8 @@ public class Main extends Activity {
 
         LinearLayout from = node(body, timed(time, delay(d)), !delay(d).isEmpty(), 0, 1, 1);
         text(from, d.getString("station"), 14, INK);
-        text(from, "Spoor " + d.optString("platform", "?"), 12, GREY);
+        platform(from, d, 12, GREY, "");
+        platformWarning(from, d, 12);
         link(from, train + (dir == null ? "" : " naar " + dir.optString("name")) + " ›")
             .setOnClickListener(v -> route(id, train, time, start, end));
         TextView comp = link(from, "Treinsamenstelling ﹀");
@@ -733,7 +750,8 @@ public class Main extends Activity {
         });
         LinearLayout to = node(body, timed(a.getLong("time"), delay(a)), !delay(a).isEmpty(), 1, 2, transfer ? 2 : 0);
         text(to, arrivalName, 14, INK);
-        text(to, "Spoor " + a.optString("platform", "?"), 12, GREY);
+        platform(to, a, 12, GREY, "");
+        platformWarning(to, a, 12);
     }
 
     String vehicle(String id, long time) { return "vehicle?id=" + encode(id) + "&date=" + format("ddMMyy", new Date(time * 1000)); }
@@ -761,8 +779,9 @@ public class Main extends Activity {
                     i == 0 ? 0 : 1, mark, i == s.length() - 1 ? 0 : 1);
                 TextView name = text(n, x.getString("station") + (on ? "\nOpstappen" : off ? "\nAfstappen" : ""), 13, INK);
                 if (on || off) name.setTypeface(Typeface.DEFAULT_BOLD);
-                text(n, "Spoor " + x.optString("platform", "?") + (x.optInt("canceled") == 1 ? " · AFGESCHAFT" : ""), 11, GREY)
-                    .setPadding(0, 0, 0, dp(14));
+                platform(n, x, 11, GREY, x.optInt("canceled") == 1 ? " · AFGESCHAFT" : "");
+                platformWarning(n, x, 11);
+                n.setPadding(0, 0, 0, dp(14));
                 if (on) riding = true;
                 if (off) riding = false;
             }
