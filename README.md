@@ -29,14 +29,11 @@
 
 ## Installatie
 
-1. Start op GitHub onder **Actions** de workflow **Build APK** (die start ook bij elke push).
-2. Download het artefact **TreinWear** en pak `app-debug.apk` uit.
-3. Zet op je horloge de ontwikkelaarsopties en (draadloze) foutopsporing aan.
-4. Verbind met `adb` en installeer:
+1. Download het APP **TreinWear**.
+3. Verschillende mogelijkheden om te installeren (WearLoad, Wear Installer 2, Geminiman WearOs Manager, K-share, enz)
+4. Voor apps zoals WearLoad, Wear Installer 2, zet je op je horloge de ontwikkelaarsopties en (draadloze) foutopsporing aan.
+5. Verbind en installeer
 
-```
-adb install -r app-debug.apk
-```
 
 ## Privacy
 
